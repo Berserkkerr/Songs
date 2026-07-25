@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Lumetha Player</title>
+<meta name="description" content="A drive-synced audio and video player" />
+<meta name="theme-color" content="#12181B" />
+
+<!-- PWA -->
+<link rel="manifest" href="manifest.json" />
+<link rel="apple-touch-icon" href="icons/icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Lumetha" />
+
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div id="app">
+  <header class="header">
+    <div class="brand">
+      <span class="brand-text">LUMETHA</span>
+      <span class="brand-sub">drive-synced playback</span>
+    </div>
+    <div id="sync-status" class="sync-status hidden">
+      <span id="sync-spinner" class="spinner"></span>
+      <span id="sync-time" class="mono muted"></span>
+      <select id="sync-interval" class="sync-select">
+        <option value="60">1 min</option>
+        <option value="300" selected>5 min</option>
+        <option value="900">15 min</option>
+        <option value="0">Off</option>
+      </select>
+      <button id="sync-now" class="mini-btn">check now</button>
+    </div>
+  </header>
+
+  <section id="connect-panel" class="connect-panel">
+    <p class="lede">
+      Point Lumetha at a public Google Drive folder. It'll pull the audio and video files
+      and keep checking for new ones while this tab or installed app stays open.
+    </p>
+    <label class="field">
+      <input id="api-key" type="password" placeholder="Google Drive API key" autocomplete="off" />
+    </label>
+    <label class="field">
+      <input id="folder-input" type="text" placeholder="Folder link or ID (shared: Anyone with the link)" autocomplete="off" />
+    </label>
+    <button id="connect-btn" class="connect-btn">connect folder</button>
+    <p id="connect-error" class="error hidden"></p>
+    <p class="hint">
+      Need a key? Google Cloud Console → enable "Google Drive API" → Credentials → Create API key.
+      The folder must be shared as "Anyone with the link – Viewer".
+    </p>
+  </section>
+
+  <section id="main-panel" class="main hidden">
+    <div class="deck">
+      <video id="video" class="video-player hidden" playsinline></video>
+      <div id="reel-visual" class="reel-row">
+        <div class="reel"><div class="reel-hub"></div></div>
+        <div class="reel-tape"></div>
+        <div class="reel"><div class="reel-hub"></div></div>
+      </div>
+      <div class="meter-row" id="meter-row"></div>
+      <div class="now-playing">
+        <div id="now-title" class="now-title">nothing spooled up</div>
+        <div id="now-artist" class="now-artist">select a track from the index</div>
+      </div>
+      <div class="progress-row">
+        <span id="time-current" class="timecode mono">00:00</span>
+        <input id="scrubber" type="range" min="0" max="0" value="0" class="scrubber" />
+        <span id="time-duration" class="timecode mono">00:00</span>
+      </div>
+      <div class="transport">
+        <button id="btn-prev" class="transport-btn" aria-label="Previous track">⏮</button>
+        <button id="btn-play" class="play-btn" aria-label="Play">▶</button>
+        <button id="btn-next" class="transport-btn" aria-label="Next track">⏭</button>
+      </div>
+      <p id="play-error" class="error hidden"></p>
+      <p id="sync-error" class="error hidden"></p>
+      <audio id="audio" preload="metadata"></audio>
+    </div>
+
+    <div class="index">
+      <div class="index-header">
+        <input id="search" type="text" placeholder="filter tracks" class="search-input" />
+        <span id="track-count" class="count-badge">0</span>
+      </div>
+      <div id="track-list" class="track-list"></div>
+    </div>
+  </section>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
