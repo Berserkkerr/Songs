@@ -1,0 +1,401 @@
+// ---------------------------------------------------------------------------
+// LUMETHA (web) — plays audio and video files added by pasting a public
+// Google Drive share link (no API key, no Cloud console setup). Exposes
+// lock-screen / notification playback controls via the Media Session API.
+// ---------------------------------------------------------------------------
+
+const STORAGE_KEYS = {
+  TRACKS: "lumetha.tracks",
+};
+
+let state = {
+  tracks: [],
+  currentIndex: -1,
+  editingIndex: -1, // -1 = adding a new track, otherwise index being edited
+};
+
+// ---- DOM refs ----
+const el = (id) => document.getElementById(id);
+const addPanel = el("add-panel");
+const audio = el("audio");
+const video = el("video");
+
+function isVideoTrack(t) {
+  return !!(t && t.isVideo);
+}
+
+function activeMediaEl() {
+  const current = state.currentIndex >= 0 ? state.tracks[state.currentIndex] : null;
+  return isVideoTrack(current) ? video : audio;
+}
+
+// ---- helpers ----
+function extractFileId(input) {
+  if (!input) return "";
+  const trimmed = input.trim();
+  // https://drive.google.com/file/d/FILE_ID/view?usp=sharing
+  let match = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (match) return match[1];
+  // https://drive.google.com/open?id=FILE_ID  or  ...uc?id=FILE_ID
+  match = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (match) return match[1];
+  // Bare file ID pasted directly
+  if (/^[a-zA-Z0-9_-]{15,}$/.test(trimmed)) return trimmed;
+  return "";
+}
+
+function formatTime(sec) {
+  if (!isFinite(sec) || sec < 0) return "00:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function streamUrl(fileId) {
+  // Direct-download link works for any file shared "Anyone with the link",
+  // no API key required. confirm=t skips the "can't scan for viruses"
+  // interstitial that Drive shows for some larger files.
+  return `https://drive.google.com/uc?export=download&confirm=t&id=${fileId}`;
+}
+
+function altStreamUrl(fileId) {
+  // Newer Drive download host — used as a fallback if the primary URL
+  // fails to stream (some accounts/files behave better on one vs. other).
+  return `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
+}
+
+function showError(id, message) {
+  const node = el(id);
+  if (!message) {
+    node.classList.add("hidden");
+    node.textContent = "";
+  } else {
+    node.classList.remove("hidden");
+    node.textContent = message;
+  }
+}
+
+function saveTracks() {
+  localStorage.setItem(STORAGE_KEYS.TRACKS, JSON.stringify(state.tracks));
+}
+
+function loadTracks() {
+  try {
+    state.tracks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TRACKS) || "[]");
+  } catch (_) {
+    state.tracks = [];
+  }
+}
+
+// ---- Rendering ----
+function renderMeter() {
+  const row = el("meter-row");
+  row.innerHTML = "";
+  for (let i = 0; i < 7; i++) {
+    const bar = document.createElement("div");
+    bar.className = "meter-bar";
+    bar.style.height = `${10 + (i % 4) * 6}px`;
+    bar.style.animationDelay = `${i * 0.09}s`;
+    row.appendChild(bar);
+  }
+}
+
+function renderTrackList() {
+  const query = el("search").value.toLowerCase();
+  const listEl = el("track-list");
+  const emptyEl = el("library-empty");
+  listEl.innerHTML = "";
+  el("track-count").textContent = state.tracks.length;
+
+  if (state.tracks.length === 0) {
+    emptyEl.classList.remove("hidden");
+    return;
+  }
+  emptyEl.classList.add("hidden");
+
+  const filtered = state.tracks
+    .map((t, i) => ({ ...t, realIndex: i }))
+    .filter((t) => `${t.artist || ""} ${t.title}`.toLowerCase().includes(query));
+
+  if (filtered.length === 0) {
+    const p = document.createElement("p");
+    p.className = "empty-text";
+    p.textContent = "no tracks match — try a different filter.";
+    listEl.appendChild(p);
+    return;
+  }
+
+  filtered.forEach((t) => {
+    const row = document.createElement("div");
+    row.className = "track-row" + (t.realIndex === state.currentIndex ? " active" : "");
+
+    const playBtn = document.createElement("button");
+    playBtn.className = "track-play-hit";
+    playBtn.innerHTML = `
+      <span class="track-num mono">${String(t.realIndex + 1).padStart(2, "0")}</span>
+      <span class="type-badge" title="${isVideoTrack(t) ? "video" : "audio"}">${isVideoTrack(t) ? "🎬" : "🎵"}</span>
+      <span class="track-names">
+        <span class="track-title">${escapeHtml(t.title)}</span>
+        ${t.artist ? `<span class="track-artist">${escapeHtml(t.artist)}</span>` : ""}
+      </span>
+    `;
+    playBtn.addEventListener("click", () => playTrackAt(t.realIndex));
+
+    const editBtn = document.createElement("button");
+    editBtn.className = "row-icon-btn";
+    editBtn.title = "Edit";
+    editBtn.textContent = "✎";
+    editBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openEditPanel(t.realIndex);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "row-icon-btn";
+    delBtn.title = "Remove";
+    delBtn.textContent = "🗑";
+    delBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteTrack(t.realIndex);
+    });
+
+    row.appendChild(playBtn);
+    row.appendChild(editBtn);
+    row.appendChild(delBtn);
+    listEl.appendChild(row);
+  });
+}
+
+function escapeHtml(str) {
+  const d = document.createElement("div");
+  d.textContent = str;
+  return d.innerHTML;
+}
+
+function renderNowPlaying() {
+  const current = state.currentIndex >= 0 ? state.tracks[state.currentIndex] : null;
+  el("now-title").textContent = current ? current.title : "nothing spooled up";
+  el("now-artist").textContent = current
+    ? current.artist || "\u00A0"
+    : "add a track to get started";
+}
+
+function updatePlayButton() {
+  const media = activeMediaEl();
+  el("btn-play").textContent = media.paused ? "▶" : "⏸";
+  document.querySelectorAll(".reel").forEach((r) => r.classList.toggle("playing", !media.paused));
+  document.querySelectorAll(".meter-bar").forEach((r) => r.classList.toggle("playing", !media.paused));
+}
+
+function updateDeckVisual() {
+  const current = state.currentIndex >= 0 ? state.tracks[state.currentIndex] : null;
+  const showVideo = isVideoTrack(current);
+  video.classList.toggle("hidden", !showVideo);
+  el("reel-visual").classList.toggle("hidden", showVideo);
+  el("meter-row").classList.toggle("hidden", showVideo);
+}
+
+function updateMediaSession() {
+  if (!("mediaSession" in navigator)) return;
+  const current = state.currentIndex >= 0 ? state.tracks[state.currentIndex] : null;
+  if (!current) return;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: current.title,
+    artist: current.artist || "Lumetha",
+    album: "Lumetha — private library",
+  });
+  navigator.mediaSession.setActionHandler("play", () => activeMediaEl().play());
+  navigator.mediaSession.setActionHandler("pause", () => activeMediaEl().pause());
+  navigator.mediaSession.setActionHandler("previoustrack", prev);
+  navigator.mediaSession.setActionHandler("nexttrack", next);
+  navigator.mediaSession.setActionHandler("seekto", (details) => {
+    if (details.seekTime != null) activeMediaEl().currentTime = details.seekTime;
+  });
+}
+
+// ---- Playback ----
+function playTrackAt(index) {
+  if (index < 0 || index >= state.tracks.length) return;
+  showError("play-error", "");
+
+  audio.pause();
+  video.pause();
+
+  state.currentIndex = index;
+  const track = state.tracks[index];
+  const media = isVideoTrack(track) ? video : audio;
+  const other = isVideoTrack(track) ? audio : video;
+  other.removeAttribute("src");
+  other.load();
+
+  media.dataset.usingAlt = "false";
+  media.src = streamUrl(track.driveId);
+  media.play().catch(() => showError("play-error", "Playback blocked — tap play again."));
+
+  updateDeckVisual();
+  renderNowPlaying();
+  renderTrackList();
+  updateMediaSession();
+}
+
+function togglePlay() {
+  if (state.currentIndex < 0) {
+    if (state.tracks.length > 0) playTrackAt(0);
+    return;
+  }
+  const media = activeMediaEl();
+  if (media.paused) {
+    media.play().catch(() => showError("play-error", "Playback blocked — tap play again."));
+  } else {
+    media.pause();
+  }
+}
+
+function next() {
+  if (state.tracks.length === 0) return;
+  playTrackAt((state.currentIndex + 1) % state.tracks.length);
+}
+
+function prev() {
+  if (state.tracks.length === 0) return;
+  playTrackAt((state.currentIndex - 1 + state.tracks.length) % state.tracks.length);
+}
+
+// ---- Add / edit / delete tracks ----
+function openAddPanel() {
+  state.editingIndex = -1;
+  el("drive-link").value = "";
+  el("track-title").value = "";
+  el("track-artist").value = "";
+  el("track-is-video").checked = false;
+  showError("add-error", "");
+  el("save-track-btn").textContent = "add to library";
+  addPanel.classList.remove("hidden");
+  el("drive-link").focus();
+}
+
+function openEditPanel(index) {
+  const t = state.tracks[index];
+  if (!t) return;
+  state.editingIndex = index;
+  el("drive-link").value = `https://drive.google.com/file/d/${t.driveId}/view`;
+  el("track-title").value = t.title || "";
+  el("track-artist").value = t.artist || "";
+  el("track-is-video").checked = !!t.isVideo;
+  showError("add-error", "");
+  el("save-track-btn").textContent = "save changes";
+  addPanel.classList.remove("hidden");
+  el("drive-link").focus();
+}
+
+function closeAddPanel() {
+  addPanel.classList.add("hidden");
+  state.editingIndex = -1;
+}
+
+function handleSaveTrack() {
+  showError("add-error", "");
+  const rawLink = el("drive-link").value.trim();
+  const driveId = extractFileId(rawLink);
+  if (!driveId) {
+    showError("add-error", "Couldn't find a file ID in that link — paste the full Drive share link.");
+    return;
+  }
+  let title = el("track-title").value.trim();
+  const artist = el("track-artist").value.trim();
+  const isVideo = el("track-is-video").checked;
+  if (!title) title = artist ? "Untitled" : `Track ${state.tracks.length + 1}`;
+
+  const track = { driveId, title, artist: artist || null, isVideo };
+
+  if (state.editingIndex >= 0) {
+    state.tracks[state.editingIndex] = track;
+  } else {
+    state.tracks.push(track);
+  }
+  saveTracks();
+  renderTrackList();
+  closeAddPanel();
+}
+
+function deleteTrack(index) {
+  const wasPlaying = index === state.currentIndex;
+  state.tracks.splice(index, 1);
+  if (wasPlaying) {
+    audio.pause();
+    video.pause();
+    state.currentIndex = -1;
+    renderNowPlaying();
+    updateDeckVisual();
+  } else if (index < state.currentIndex) {
+    state.currentIndex -= 1;
+  }
+  saveTracks();
+  renderTrackList();
+}
+
+// ---- Wire up events ----
+function init() {
+  renderMeter();
+  loadTracks();
+  renderTrackList();
+  renderNowPlaying();
+
+  el("add-track-btn").addEventListener("click", openAddPanel);
+  el("save-track-btn").addEventListener("click", handleSaveTrack);
+  el("cancel-add-btn").addEventListener("click", closeAddPanel);
+  el("btn-play").addEventListener("click", togglePlay);
+  el("btn-next").addEventListener("click", next);
+  el("btn-prev").addEventListener("click", prev);
+  el("search").addEventListener("input", renderTrackList);
+
+  [audio, video].forEach((mediaEl) => {
+    mediaEl.addEventListener("play", updatePlayButton);
+    mediaEl.addEventListener("pause", updatePlayButton);
+    mediaEl.addEventListener("ended", next);
+    mediaEl.addEventListener("timeupdate", (e) => {
+      if (e.target !== activeMediaEl()) return;
+      el("time-current").textContent = formatTime(e.target.currentTime);
+      el("scrubber").max = e.target.duration || 0;
+      el("scrubber").value = e.target.currentTime;
+      if ("mediaSession" in navigator && navigator.mediaSession.setPositionState && isFinite(e.target.duration)) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: e.target.duration,
+            playbackRate: 1,
+            position: e.target.currentTime,
+          });
+        } catch (_) {}
+      }
+    });
+    mediaEl.addEventListener("loadedmetadata", (e) => {
+      if (e.target !== activeMediaEl()) return;
+      el("time-duration").textContent = formatTime(e.target.duration);
+    });
+    mediaEl.addEventListener("error", (e) => {
+      if (e.target !== activeMediaEl()) return;
+      const current = state.currentIndex >= 0 ? state.tracks[state.currentIndex] : null;
+      if (current && mediaEl.dataset.usingAlt !== "true") {
+        // First failure — retry once with the alternate Drive download host.
+        mediaEl.dataset.usingAlt = "true";
+        mediaEl.src = altStreamUrl(current.driveId);
+        mediaEl.play().catch(() => {});
+        return;
+      }
+      showError(
+        "play-error",
+        "Couldn't stream this file — make sure it's shared as \"Anyone with the link\"."
+      );
+    });
+  });
+
+  el("scrubber").addEventListener("input", (e) => {
+    activeMediaEl().currentTime = Number(e.target.value);
+  });
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);

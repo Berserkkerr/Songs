@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Lumetha Player</title>
+<meta name="description" content="A drive-synced audio and video player" />
+<meta name="theme-color" content="#12181B" />
+
+<!-- PWA -->
+<link rel="manifest" href="manifest.json" />
+<link rel="apple-touch-icon" href="icons/icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Lumetha" />
+
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div id="app">
+  <header class="header">
+    <div class="brand">
+      <span class="brand-text">LUMETHA</span>
+      <span class="brand-sub">drive-synced playback</span>
+    </div>
+    <button id="add-track-btn" class="add-btn">+ add track</button>
+  </header>
+
+  <section id="add-panel" class="add-panel hidden">
+    <p class="lede">
+      Paste a share link for a song or video from Google Drive (file must be shared
+      as "Anyone with the link – Viewer"). No API key, no setup.
+    </p>
+    <label class="field">
+      <input id="drive-link" type="text" placeholder="Drive share link or file ID" autocomplete="off" />
+    </label>
+    <div class="field-row">
+      <label class="field">
+        <input id="track-title" type="text" placeholder="Title (optional)" autocomplete="off" />
+      </label>
+      <label class="field">
+        <input id="track-artist" type="text" placeholder="Artist (optional)" autocomplete="off" />
+      </label>
+    </div>
+    <label class="check-row">
+      <input id="track-is-video" type="checkbox" />
+      <span>This is a video file</span>
+    </label>
+    <div class="add-actions">
+      <button id="save-track-btn" class="connect-btn">add to library</button>
+      <button id="cancel-add-btn" class="mini-btn">cancel</button>
+    </div>
+    <p id="add-error" class="error hidden"></p>
+    <p class="hint">
+      Tip: open the file in Drive → Share → "Anyone with the link" → copy link, then paste it here.
+    </p>
+  </section>
+
+  <section id="main-panel" class="main">
+    <div class="deck">
+      <video id="video" class="video-player hidden" playsinline></video>
+      <div id="reel-visual" class="reel-row">
+        <div class="reel"><div class="reel-hub"></div></div>
+        <div class="reel-tape"></div>
+        <div class="reel"><div class="reel-hub"></div></div>
+      </div>
+      <div class="meter-row" id="meter-row"></div>
+      <div class="now-playing">
+        <div id="now-title" class="now-title">nothing spooled up</div>
+        <div id="now-artist" class="now-artist">select a track from the index</div>
+      </div>
+      <div class="progress-row">
+        <span id="time-current" class="timecode mono">00:00</span>
+        <input id="scrubber" type="range" min="0" max="0" value="0" class="scrubber" />
+        <span id="time-duration" class="timecode mono">00:00</span>
+      </div>
+      <div class="transport">
+        <button id="btn-prev" class="transport-btn" aria-label="Previous track">⏮</button>
+        <button id="btn-play" class="play-btn" aria-label="Play">▶</button>
+        <button id="btn-next" class="transport-btn" aria-label="Next track">⏭</button>
+      </div>
+      <p id="play-error" class="error hidden"></p>
+      <audio id="audio" preload="metadata"></audio>
+    </div>
+
+    <div class="index">
+      <div class="index-header">
+        <input id="search" type="text" placeholder="filter tracks" class="search-input" />
+        <span id="track-count" class="count-badge">0</span>
+      </div>
+      <div id="track-list" class="track-list"></div>
+      <p id="library-empty" class="empty-text hidden">
+        no tracks yet — tap "+ add track" above to paste your first Drive link.
+      </p>
+    </div>
+  </section>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
