@@ -254,6 +254,11 @@ html, body {
 .type-badge {
   font-size: 13px; flex-shrink: 0; width: 16px; text-align: center; opacity: 0.8;
 }
+.drive-badge {
+  font-family: 'IBM Plex Mono', monospace; font-size: 9px; color: var(--muted);
+  border: 1px solid var(--divider); border-radius: 4px; padding: 1px 5px; flex-shrink: 0;
+  text-transform: uppercase; letter-spacing: 0.5px;
+}
 .empty-text { color: var(--muted); font-size: 12.5px; padding: 12px 4px; text-align: center; }
 
 @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }

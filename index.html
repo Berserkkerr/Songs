@@ -1,7 +1,10 @@
 // ---------------------------------------------------------------------------
-// LUMETHA (web) — plays audio and video files added by pasting a public
-// Google Drive share link (no API key, no Cloud console setup). Exposes
-// lock-screen / notification playback controls via the Media Session API.
+// LUMETHA (web) — plays audio and video files from any direct media URL
+// (Cloudflare R2, Backblaze, or similar). A Google Drive share link is still
+// accepted for tracks you haven't migrated yet, but Drive's anonymous
+// download links are unreliable for real streaming (interstitial pages,
+// per-file quotas) — a proper storage/CDN host is the recommended path.
+// Exposes lock-screen / notification playback controls via Media Session.
 // ---------------------------------------------------------------------------
 
 const STORAGE_KEYS = {
@@ -19,6 +22,7 @@ const el = (id) => document.getElementById(id);
 const addPanel = el("add-panel");
 const audio = el("audio");
 const video = el("video");
+let prefetchEl = null; // hidden <audio> used to warm the connection for the next track
 
 function isVideoTrack(t) {
   return !!(t && t.isVideo);
@@ -29,19 +33,41 @@ function activeMediaEl() {
   return isVideoTrack(current) ? video : audio;
 }
 
-// ---- helpers ----
-function extractFileId(input) {
-  if (!input) return "";
-  const trimmed = input.trim();
-  // https://drive.google.com/file/d/FILE_ID/view?usp=sharing
-  let match = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+// ---- source resolution ----
+function extractDriveFileId(input) {
+  let match = input.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
   if (match) return match[1];
-  // https://drive.google.com/open?id=FILE_ID  or  ...uc?id=FILE_ID
-  match = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  match = input.match(/[?&]id=([a-zA-Z0-9_-]+)/);
   if (match) return match[1];
-  // Bare file ID pasted directly
-  if (/^[a-zA-Z0-9_-]{15,}$/.test(trimmed)) return trimmed;
-  return "";
+  return null;
+}
+
+// Turns whatever the person pasted into { src, driveId }.
+// - A plain https:// URL (R2, Backblaze, anywhere else) is used as-is — this
+//   is the reliable path, since it points straight at a real file host.
+// - A Drive link/ID is converted to Drive's direct-download URL as a
+//   best-effort fallback; driveId is kept so we can retry on Drive's
+//   alternate download host if the first attempt fails.
+function resolveSource(input) {
+  const trimmed = (input || "").trim();
+  if (!trimmed) return null;
+
+  const driveId = extractDriveFileId(trimmed) || (/^[a-zA-Z0-9_-]{15,}$/.test(trimmed) ? trimmed : null);
+  if (driveId) {
+    return { src: driveStreamUrl(driveId), driveId };
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return { src: trimmed, driveId: null };
+  }
+  return null;
+}
+
+function driveStreamUrl(fileId) {
+  return `https://drive.google.com/uc?export=download&confirm=t&id=${fileId}`;
+}
+
+function driveAltStreamUrl(fileId) {
+  return `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
 }
 
 function formatTime(sec) {
@@ -49,19 +75,6 @@ function formatTime(sec) {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-function streamUrl(fileId) {
-  // Direct-download link works for any file shared "Anyone with the link",
-  // no API key required. confirm=t skips the "can't scan for viruses"
-  // interstitial that Drive shows for some larger files.
-  return `https://drive.google.com/uc?export=download&confirm=t&id=${fileId}`;
-}
-
-function altStreamUrl(fileId) {
-  // Newer Drive download host — used as a fallback if the primary URL
-  // fails to stream (some accounts/files behave better on one vs. other).
-  return `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
 }
 
 function showError(id, message) {
@@ -138,6 +151,7 @@ function renderTrackList() {
         <span class="track-title">${escapeHtml(t.title)}</span>
         ${t.artist ? `<span class="track-artist">${escapeHtml(t.artist)}</span>` : ""}
       </span>
+      ${t.driveId ? '<span class="drive-badge" title="Streaming from Google Drive — less reliable">drive</span>' : ""}
     `;
     playBtn.addEventListener("click", () => playTrackAt(t.realIndex));
 
@@ -213,6 +227,25 @@ function updateMediaSession() {
   });
 }
 
+// Warms up the connection for the next audio track so switching feels
+// snappier — harmless no-op for video or Drive-hosted tracks (Drive's
+// per-file quotas mean prefetching would just burn through them faster).
+function prefetchNextTrack() {
+  if (!prefetchEl) {
+    prefetchEl = document.createElement("audio");
+    prefetchEl.preload = "auto";
+    prefetchEl.muted = true;
+    prefetchEl.style.display = "none";
+  }
+  if (state.tracks.length < 2) return;
+  const nextIndex = (state.currentIndex + 1) % state.tracks.length;
+  const nextTrack = state.tracks[nextIndex];
+  if (!nextTrack || isVideoTrack(nextTrack) || nextTrack.driveId) return;
+  if (prefetchEl.src !== nextTrack.src) {
+    prefetchEl.src = nextTrack.src;
+  }
+}
+
 // ---- Playback ----
 function playTrackAt(index) {
   if (index < 0 || index >= state.tracks.length) return;
@@ -229,13 +262,14 @@ function playTrackAt(index) {
   other.load();
 
   media.dataset.usingAlt = "false";
-  media.src = streamUrl(track.driveId);
+  media.src = track.src;
   media.play().catch(() => showError("play-error", "Playback blocked — tap play again."));
 
   updateDeckVisual();
   renderNowPlaying();
   renderTrackList();
   updateMediaSession();
+  prefetchNextTrack();
 }
 
 function togglePlay() {
@@ -264,28 +298,28 @@ function prev() {
 // ---- Add / edit / delete tracks ----
 function openAddPanel() {
   state.editingIndex = -1;
-  el("drive-link").value = "";
+  el("media-url").value = "";
   el("track-title").value = "";
   el("track-artist").value = "";
   el("track-is-video").checked = false;
   showError("add-error", "");
   el("save-track-btn").textContent = "add to library";
   addPanel.classList.remove("hidden");
-  el("drive-link").focus();
+  el("media-url").focus();
 }
 
 function openEditPanel(index) {
   const t = state.tracks[index];
   if (!t) return;
   state.editingIndex = index;
-  el("drive-link").value = `https://drive.google.com/file/d/${t.driveId}/view`;
+  el("media-url").value = t.driveId ? `https://drive.google.com/file/d/${t.driveId}/view` : t.src;
   el("track-title").value = t.title || "";
   el("track-artist").value = t.artist || "";
   el("track-is-video").checked = !!t.isVideo;
   showError("add-error", "");
   el("save-track-btn").textContent = "save changes";
   addPanel.classList.remove("hidden");
-  el("drive-link").focus();
+  el("media-url").focus();
 }
 
 function closeAddPanel() {
@@ -295,10 +329,10 @@ function closeAddPanel() {
 
 function handleSaveTrack() {
   showError("add-error", "");
-  const rawLink = el("drive-link").value.trim();
-  const driveId = extractFileId(rawLink);
-  if (!driveId) {
-    showError("add-error", "Couldn't find a file ID in that link — paste the full Drive share link.");
+  const rawInput = el("media-url").value.trim();
+  const resolved = resolveSource(rawInput);
+  if (!resolved) {
+    showError("add-error", "Paste a direct media URL, or a Google Drive share link/ID.");
     return;
   }
   let title = el("track-title").value.trim();
@@ -306,7 +340,7 @@ function handleSaveTrack() {
   const isVideo = el("track-is-video").checked;
   if (!title) title = artist ? "Untitled" : `Track ${state.tracks.length + 1}`;
 
-  const track = { driveId, title, artist: artist || null, isVideo };
+  const track = { src: resolved.src, driveId: resolved.driveId, title, artist: artist || null, isVideo };
 
   if (state.editingIndex >= 0) {
     state.tracks[state.editingIndex] = track;
@@ -375,16 +409,19 @@ function init() {
     mediaEl.addEventListener("error", (e) => {
       if (e.target !== activeMediaEl()) return;
       const current = state.currentIndex >= 0 ? state.tracks[state.currentIndex] : null;
-      if (current && mediaEl.dataset.usingAlt !== "true") {
-        // First failure — retry once with the alternate Drive download host.
+      if (current && current.driveId && mediaEl.dataset.usingAlt !== "true") {
+        // First failure on a Drive-hosted track — retry once against
+        // Drive's alternate download host before giving up.
         mediaEl.dataset.usingAlt = "true";
-        mediaEl.src = altStreamUrl(current.driveId);
+        mediaEl.src = driveAltStreamUrl(current.driveId);
         mediaEl.play().catch(() => {});
         return;
       }
       showError(
         "play-error",
-        "Couldn't stream this file — make sure it's shared as \"Anyone with the link\"."
+        current && current.driveId
+          ? "Couldn't stream this Drive file — Drive's anonymous links are unreliable. Consider moving this track to a proper host (see README)."
+          : "Couldn't stream this file — check the URL is publicly accessible."
       );
     });
   });

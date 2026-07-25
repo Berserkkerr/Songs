@@ -29,11 +29,13 @@
 
   <section id="add-panel" class="add-panel hidden">
     <p class="lede">
-      Paste a share link for a song or video from Google Drive (file must be shared
-      as "Anyone with the link – Viewer"). No API key, no setup.
+      Paste a direct media URL — from Cloudflare R2, Backblaze, or any host
+      that serves files publicly. A Google Drive share link still works as a
+      fallback, but Drive's anonymous download links are unreliable for real
+      streaming (see README for why).
     </p>
     <label class="field">
-      <input id="drive-link" type="text" placeholder="Drive share link or file ID" autocomplete="off" />
+      <input id="media-url" type="text" placeholder="Direct media URL or Drive link" autocomplete="off" />
     </label>
     <div class="field-row">
       <label class="field">
@@ -53,7 +55,8 @@
     </div>
     <p id="add-error" class="error hidden"></p>
     <p class="hint">
-      Tip: open the file in Drive → Share → "Anyone with the link" → copy link, then paste it here.
+      Best results: upload the file to a public R2/Backblaze bucket and paste
+      that URL. Drive links are kept as a fallback but may fail or lag.
     </p>
   </section>
 
